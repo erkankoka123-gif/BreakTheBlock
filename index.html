@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<title>BreakTheBlock - Devamlı Oyun</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#0f0f12;--panel:#111;--accent:#0ff}
+html,body{height:100%;margin:0;font-family:Arial,sans-serif;background:var(--bg);color:#fff;overflow:hidden;}
+canvas{display:block;margin:auto;position:relative;z-index:1;}
+#menu,#store,#upgrade,#gameOverScreen,#backBtn{position:absolute;z-index:2;color:#fff;font-weight:700;text-align:center;}
+#menu,#store,#upgrade,#gameOverScreen{top:50%;left:50%;transform:translate(-50%,-50%);}
+button{padding:12px 24px;margin:6px;background:#0ff;border:none;border-radius:6px;color:#000;font-weight:700;cursor:pointer;}
+.locked{opacity:0.3;pointer-events:none;}
+.hidden{display:none;}
+#backBtn{bottom:20px;right:20px;}
+#hud{position:absolute;left:20px;bottom:20px;z-index:2;font-weight:700;}
+</style>
+</head>
+<body>
+<canvas id="game" width="420" height="650"></canvas>
+<div id="menu">
+  <h1>Ana Menü</h1>
+  <button id="startBtn">Oyuna Devam Et</button>
+  <button id="storeBtn">Mağaza</button>
+  <button id="upgradeBtn">Upgrade</button>
+</div>
+<div id="store" class="hidden">
+  <h2>Mağaza</h2>
+  <p>Top Renkleri:</p>
+  <div id="storeColors"></div>
+  <p>Alt Robot Renkleri:</p>
+  <div id="storeRobots"></div>
+  <button id="storeBackBtn">Geri</button>
+</div>
+<div id="upgrade" class="hidden">
+  <h2>Upgrade</h2>
+  <p>Skor: <span id="scoreDisplay">0</span></p>
+  <button id="upgradeBallCount">Top Sayısı +1 (50 Skor)</button>
+  <button id="upgradeBallSpeed">Top Hızı +1 (50 Skor)</button>
+  <button id="upgradeBackBtn">Geri</button>
+</div>
+<div id="gameOverScreen" class="hidden">
+  <h1>Oyun Bitti!</h1>
+  <p>Skorunuz: <span id="finalScore">0</span></p>
+  <button id="restartBtn">Tekrar Oyna</button>
+</div>
+<button id="backBtn" class="hidden">Ana Menü</button>
+<div id="hud"></div>
+
+<script>
+const canvas=document.getElementById('game'), ctx=canvas.getContext('2d');
+const W=canvas.width,H=canvas.height;
+const BLOCK_SIZE=60,GAP=10,WALL=10,ROW_HEIGHT=BLOCK_SIZE+GAP,BALL_R=7,BASE_Y=H-40,FIRE_INTERVAL=9;
+const POWER_TYPES=['extra','speed','slow','pierce','bomb'];
+const COLS=Math.floor((W-WALL*2+GAP)/(BLOCK_SIZE+GAP));
+
+let level=1,score=0,totalBalls=1,isShooting=false,fireQueue=0,fireTimer=0;
+let balls=[],blocks=[],particles=[],powerups=[];
+let mouse={x:W/2,y:BASE_Y-150},aiming=false,baseX=W/2;
+let flags={pierce:false,speed:false,slow:false};
+let ballColor='#FFD54F',robotColor='#0ff';
+let gameActive=false;
+let ballSpeed=7;
+
+const topOptions=[{color:'#FFD54F',locked:false,unlockScore:0},{color:'#FF5252',locked:true,unlockScore:100},{color:'#42a5f5',locked:true,unlockScore:150},{color:'#65f54d',locked:true,unlockScore:200}];
+const robotOptions=[{color:'#0ff',locked:false,unlockScore:0},{color:'#42a5f5',locked:true,unlockScore:150},{color:'#ff7043',locked:true,unlockScore:300}];
+
+const rand=(a,b)=>Math.random()*(b-a)+a;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function blockColor(h){const r=Math.min(220,30+h*18);const g=Math.max(20,120-h*8);const b=Math.max(60,200-h*6);return `rgb(${r},${g},${b})`;}
+function rectContains(bx,by,bw,bh,x,y){return x>bx && x<bx+bw && y>by && y<by+bh;}
+function setCanvasActive(active){canvas.style.pointerEvents=active?'auto':'none';}
+
+function spawnRow(){const density=clamp(0.45+level*0.03,0.45,0.95);for(let c=0;c<COLS;c++){if(Math.random()<density){const hits=level+Math.floor(Math.random()*Math.min(3,level));blocks.push({x:WALL+c*(BLOCK_SIZE+GAP),y:0,targetY:ROW_HEIGHT,hits});}}}
+if(blocks.length===0){for(let i=0;i<2;i++){spawnRow();} level=1;}
+
+// Ses efektleri
+const hitSound = new Audio('https://freesound.org/data/previews/82/82381_1022651-lq.mp3');
+const destroySound = new Audio('https://freesound.org/data/previews/20/20072_16442-lq.mp3');
+const gameOverSound = new Audio('https://freesound.org/data/previews/331/331912_3248244-lq.mp3');
+
+// Fare olayları
+canvas.addEventListener('mousemove',e=>{if(!gameActive)return; const r=canvas.getBoundingClientRect(); mouse.x=e.clientX-r.left; mouse.y=e.clientY-r.top;});
+canvas.addEventListener('mousedown',()=>{if(!gameActive)return; if(!isShooting) aiming=true;});
+canvas.addEventListener('mouseup',()=>{if(!gameActive)return; if(!isShooting && aiming){startShooting(); aiming=false;}});
+
+// Touch olayları (mobil destek)
+canvas.addEventListener('touchstart', e => {
+    if (!gameActive) return;
+    e.preventDefault();
+    if (!isShooting) aiming = true;
+});
+canvas.addEventListener('touchmove', e => {
+    if (!gameActive) return;
+    const rect = canvas.getBoundingClientRect();
+    const touch = e.touches[0];
+    mouse.x = touch.clientX - rect.left;
+    mouse.y = touch.clientY - rect.top;
+});
+canvas.addEventListener('touchend', e => {
+    if (!gameActive) return;
+    e.preventDefault();
+    if (!isShooting && aiming) { startShooting(); aiming = false; }
+});
+
+const menu=document.getElementById('menu'),store=document.getElementById('store'),upgrade=document.getElementById('upgrade'),backBtn=document.getElementById('backBtn'),gameOverScreen=document.getElementById('gameOverScreen');
+const scoreDisplay=document.getElementById('scoreDisplay');
+
+document.getElementById('startBtn').onclick=()=>{menu.classList.add('hidden');backBtn.classList.remove('hidden');gameActive=true; setCanvasActive(true);};
+document.getElementById('storeBtn').onclick=()=>{menu.classList.add('hidden');store.classList.remove('hidden');setCanvasActive(false);refreshStore();};
+document.getElementById('storeBackBtn').onclick=()=>{store.classList.add('hidden');menu.classList.remove('hidden');};
+document.getElementById('upgradeBtn').onclick=()=>{menu.classList.add('hidden');upgrade.classList.remove('hidden');scoreDisplay.textContent=score;setCanvasActive(false);};
+document.getElementById('upgradeBackBtn').onclick=()=>{upgrade.classList.add('hidden');menu.classList.remove('hidden');};
+backBtn.onclick=()=>{menu.classList.remove('hidden');backBtn.classList.add('hidden');gameActive=false;setCanvasActive(false);balls=[];particles=[];powerups=[];};
+document.getElementById('restartBtn').onclick=()=>{gameOverScreen.classList.add('hidden');menu.classList.remove('hidden');resetGame(true);};
+
+function refreshStore(){
+    const storeColors=document.getElementById('storeColors');storeColors.innerHTML='';
+    topOptions.forEach(opt=>{
+        const btn=document.createElement('button');btn.style.background=opt.color;
+        if(opt.locked&&score<opt.unlockScore){btn.classList.add('locked');btn.textContent='🔒';}
+        btn.onclick=()=>{if(!btn.classList.contains('locked'))ballColor=opt.color;};
+        storeColors.appendChild(btn);
+    });
+    const storeRobots=document.getElementById('storeRobots');storeRobots.innerHTML='';
+    robotOptions.forEach(opt=>{
+        const btn=document.createElement('button');btn.style.background=opt.color;
+        if(opt.locked&&score<opt.unlockScore){btn.classList.add('locked');btn.textContent='🔒';}
+        btn.onclick=()=>{if(!btn.classList.contains('locked'))robotColor=opt.color;};
+        storeRobots.appendChild(btn);
+    });
+}
+document.getElementById('upgradeBallCount').onclick=()=>{if(score>=50){score-=50;totalBalls++;scoreDisplay.textContent=score;}};
+document.getElementById('upgradeBallSpeed').onclick=()=>{if(score>=50){score-=50;ballSpeed++;scoreDisplay.textContent=score;}};
+
+function resetGame(fullReset=false){balls=[];blocks=[];particles=[];powerups=[];spawnRow();if(fullReset){score=0;totalBalls=1;ballSpeed=7;flags={pierce:false,speed:false,slow:false};level=1;}}
+function gameOver(){
+    gameActive=false;
+    setCanvasActive(false);
+    document.getElementById('finalScore').textContent=score;
+    gameOverScreen.classList.remove('hidden');
+    gameOverSound.currentTime = 0; gameOverSound.play();
+}
+
+function startShooting(){if(isShooting)return;isShooting=true;balls=[];fireQueue=totalBalls;fireTimer=0;}
+function scheduleFire(){if(fireQueue<=0)return;fireTimer++;const interval=Math.max(3,FIRE_INTERVAL-(flags.speed?2:0));if(fireTimer>=interval){fireTimer=0;fireQueue--;fireOne();}}
+function fireOne(){const ang=Math.atan2(mouse.y-BASE_Y,mouse.x-baseX);const spread=0.02;const a=ang+(Math.random()*spread*2-spread);const speedMul=flags.speed?1.6:(flags.slow?0.6:1);balls.push({x:baseX,y:BASE_Y,vx:Math.cos(a)*ballSpeed*speedMul,vy:Math.sin(a)*ballSpeed*speedMul,active:true});}
+
+function drawRobot(x,y){ctx.fillStyle=robotColor;ctx.fillRect(x-18,y-18,36,36);ctx.fillStyle='#000';ctx.beginPath();ctx.arc(x-8,y-6,4,0,Math.PI*2);ctx.arc(x+8,y-6,4,0,Math.PI*2);ctx.fill();ctx.strokeStyle=robotColor;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(x,y-18);ctx.lineTo(x,y-26);ctx.stroke();ctx.fillStyle='#ff0';ctx.beginPath();ctx.arc(x,y-28,3,0,Math.PI*2);ctx.fill();ctx.fillStyle=robotColor;ctx.fillRect(x-24,y-4,6,20);ctx.fillRect(x+18,y-4,6,20);ctx.fillRect(x-12,y+18,8,12);ctx.fillRect(x+4,y+18,8,12);}
+
+function update(){
+    if(isShooting)scheduleFire();
+    for(let i=balls.length-1;i>=0;i--){
+        const b=balls[i];if(!b.active)continue;
+        b.x+=b.vx;b.y+=b.vy;
+        if(b.x<BALL_R+WALL){b.x=BALL_R+WALL;b.vx*=-1;}
+        if(b.x>W-BALL_R-WALL){b.x=W-BALL_R-WALL;b.vx*=-1;}
+        if(b.y<BALL_R){b.y=BALL_R;b.vy*=-1;}
+        for(let bi=0;bi<blocks.length;bi++){
+            const bl=blocks[bi];
+            if(rectContains(bl.x,bl.y,BLOCK_SIZE,BLOCK_SIZE,b.x,b.y)){
+                if(!flags.pierce){const dx=b.x-(bl.x+BLOCK_SIZE/2),dy=b.y-(bl.y+BLOCK_SIZE/2);if(Math.abs(dx)>Math.abs(dy))b.vx*=-1;else b.vy*=-1;}
+                bl.hits--;
+                hitSound.currentTime=0; hitSound.play();
+                if(bl.hits<=0){
+                    blocks.splice(bi,1);
+                    score++;
+                    totalBalls++;
+                    destroySound.currentTime=0; destroySound.play();
+                }
+                break;
+            }
+        }
+        if(b.y>H+40)b.active=false;
+    }
+    if(isShooting && fireQueue===0 && balls.every(x=>!x.active)){
+        isShooting=false;
+        blocks.forEach(bl=>bl.y+=ROW_HEIGHT);
+        level++;
+        spawnRow();
+        for(const bl of blocks){if(bl.y+BLOCK_SIZE>=BASE_Y-6){gameOver();}}
+    }
+    for(const bl of blocks){if(bl.y<(bl.targetY||ROW_HEIGHT))bl.y+=0.6;}
+}
+
+function draw(){
+    ctx.clearRect(0,0,W,H);
+    for(const b of blocks){ctx.fillStyle=blockColor(b.hits);ctx.fillRect(b.x,b.y,BLOCK_SIZE,BLOCK_SIZE);ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(b.hits,b.x+BLOCK_SIZE/2,b.y+BLOCK_SIZE/2);}
+    for(const p of powerups){ctx.fillStyle='#0f0';ctx.beginPath();ctx.arc(p.x,p.y,12,0,Math.PI*2);ctx.fill();}
+    for(const p of particles){ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();}
+    for(const b of balls){if(b.active){ctx.fillStyle=ballColor;ctx.beginPath();ctx.arc(b.x,b.y,BALL_R,0,Math.PI*2);ctx.fill();}}
+    if(!isShooting && aiming){ctx.strokeStyle='#66fff0';ctx.lineWidth=2;ctx.beginPath();let px=baseX,py=BASE_Y;let vx=Math.cos(Math.atan2(mouse.y-BASE_Y,mouse.x-baseX)),vy=Math.sin(Math.atan2(mouse.y-BASE_Y,mouse.x-baseX));ctx.moveTo(px,py);for(let t=0;t<2000;t+=5){px+=vx*5;py+=vy*5;if(px<BALL_R+WALL||px>W-BALL_R-WALL){vx*=-1;}if(py<BALL_R){vy*=-1;}ctx.lineTo(px,py);}ctx.stroke();}
+    drawRobot(baseX,BASE_Y);
+    document.getElementById('hud').innerHTML=`Skor: ${score} | Top: ${totalBalls} | Level: ${level}`;
+}
+
+function loop(){if(gameActive){update();draw();}requestAnimationFrame(loop);}
+loop();
+</script>
+</body>
+</html>
